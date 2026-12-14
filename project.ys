@@ -3,12 +3,10 @@
 # %r8 - start of num sequence -> copied to %rdi at the start of the program
 
 # label <witnesses> - start of witness sequence
-# %rsi - cur witness addr
-# %rdi - cur num addr
+# %rsi - cur witness addr (read only for subroutines)
+# %rdi - cur num addr (read only for subroutines)
 
 # %rax - result (first prime num or 0 if nothing found)
-
-# registers other than %rdi, %rsi (+ %rbp/%rsp for stack) are used by subroutines
 
 main:
     # init stack
@@ -27,7 +25,7 @@ num_loop:
     # check if ZF = 1 => end of sequence reached
     je found
 
-    # premilinary num check
+    # premilinary num check:
     # 1. is it 2?
     # 2. is it less than 2?
     # 3. is it even?
@@ -73,9 +71,12 @@ witness_loop:
     jge found
 
     # check_res = miller_rabin_round(num, cur_witness)
+    call miller_rabin_round
 
-    # if(check_res == COMPOSITE)
-        jmp goto_next_num
+    # if(check_res == COMPOSITE aka 0)
+    rrmovq %rax, %r9
+    andq %r9, %r9
+    je goto_next_num
 
     # update cur_witness
     irmovq $8, %r11
@@ -222,17 +223,17 @@ multmod_loop:
     # add cur partial to %rax
     addq %r14,%rax
 
-    # check if result >= n
-    # if is, subtract n
+    # check if result < n
+    # if is, skip subtracting n
     rrmovq %rax, %rdx
     subq %r10, %rdx
-    jge multmod_reduce_res
+    jl multmod_loop_op
 
-    jmp multmod_loop_op
-
-multmod_reduce_res:
+    # res = res - n
     rrmovq %rdx, %rax
-    jmp multmod_loop_op
+    # removed the jmp multmod_loop_op to not waste instructions
+    # every time multmod is used
+
     
 multmod_loop_op:
     # shift mask bit to the left
@@ -241,25 +242,24 @@ multmod_loop_op:
     # double cur partial sum
     addq %r14,%r14
 
-    # check if cur partial sum >= n
-    # if is, subtract n
+    # check if cur partial sum < n
+    # if is, skip subtracting n
     rrmovq %r14, %rdx
     subq %r10, %rdx
-    jge multmod_reduce_partial
+    jl multmod_loop
 
-    jmp multmod_loop
-
-multmod_reduce_partial:
+    # sum = sum - n if reached
     rrmovq %rdx, %r14
     jmp multmod_loop
-    
+
 multmod_done:
     ret
 
 #############################################
     
-# MODULO SUBROUTINE
-# %rax = %r13 % %14; Scratch: %r12, %r11
+# Performs mod operation
+# %rax = %r13 % %r14
+# Scratch registers: %r12, %r11
 mod_main:
     # copy divisor to later increase if needed
     rrmovq %r14,%r11
@@ -287,6 +287,95 @@ mod_reset_divisor:
     jmp mod_loop
     
 mod_done:
+    ret
+
+#############################################
+
+# Performs one round of miller-rabin algo check
+# Takes num, witness -> returns 1 (PRIME) or 0 (COMPOSITE) in %rax
+# Loads number from (%rdi) and witness from (%rsi) each time they are used
+# Stores p = num - 1 in %rbp
+# Scratch registers: all other resgisters (if called subroutines are taken into account)
+miller_rabin_round:
+    # load current num from memory into %rbp
+    mrmovq (%rdi), %rbp
+    # calculate p = num - 1, store in %rbp
+    irmovq $1, %r8
+    subq %r8, %rbp
+
+    # load cur witness into %r8 (base for modpow)
+    mrmovq (%rsi), %r8
+    # load cur num into %r10 (mod for modpow)
+    mrmovq (%rdi), %r10
+    # copy p to %r9 (exp for modpow)
+    rrmovq %rbp, %r9
+    # calculate modpow(witness, p, num)
+    # %rax = (witness ^ p) % num
+    call modpow
+
+    # check if %rax - 1 != 0
+    irmovq $1, %r8
+    subq %r8, %rax
+    jne composite_detected
+
+    jmp mr_loop
+
+
+mr_loop:
+    # check if (p & 1 == true)
+    irmovq $1, %r8
+    andq %rbp, %r8
+    # if so return 1 (PRIME)
+    jne prime_detected
+
+    # p = halve(p)
+    rrmovq %rbp, %r8
+    call halve
+    rrmovq %rax, %rbp
+
+    # %rax = modpow(witness, p, num)
+    # load cur witness into %r8 (base for modpow)
+    mrmovq (%rsi), %r8
+    # load cur num into %r10 (mod for modpow)
+    mrmovq (%rdi), %r10
+    # copy p to %r9 (exp for modpow)
+    rrmovq %rbp, %r9
+    # calculate modpow(witness, p, num)
+    # %rax = (witness ^ p) % num
+    call modpow
+
+    # check if %rax == 1
+    # if so, continue to next iteration
+    rrmovq %rax, %r8
+    irmovq $1, %r9
+    subq %r9, %r8
+    je mr_loop
+
+    # check if %rax = num - 1
+    mrmovq (%rdi), %r8
+    rrmovq %rax, %r9
+    irmovq $1, %r10
+    # %r8 = num - 1
+    subq %r10, %r8
+    subq %r8, %r9
+    # if so, return 1 (PRIME)
+    je prime_detected
+
+    # else: return 0 (COMPOSITE)
+    jmp composite_detected
+
+
+prime_detected:
+    # store 1 in %rax (PRIME)
+    # return
+    irmovq $1, %rax
+    ret
+
+
+composite_detected:
+    # store 0 in %rax (COMPOSITE)
+    # return
+    irmovq $0, %rax
     ret
 
 #############################################
